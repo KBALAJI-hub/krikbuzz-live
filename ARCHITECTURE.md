@@ -1,32 +1,41 @@
 # Architecture
 
-## Parts
-- `public/index.html`: mobile-first web client. Loads the match over HTTP, then listens on a WebSocket.
-- `server.js`: HTTP API, WebSocket hub, auth, chat, AI calls, database and the simulator timer.
-- `game.js`: pure cricket logic (next ball, prediction scoring, answers to questions).
-- Database: Postgres when `DATABASE_URL` is set, SQLite locally. Tables: `users`, `balls`, `preds`, `chat`.
+## Diagram
+```mermaid
+flowchart LR
+  B[Browser] -- HTTP --> S[Node server]
+  S -- WebSocket --> B
+  T[Simulator timer] --> S
+  S --> D[(Postgres or SQLite)]
+  S --> L[LLM API]
+```
 
-## Life of a ball
-1. Every 2.5 seconds the simulator builds a ball from the previous one.
-2. The ball is saved and gets an increasing `seq`.
-3. It is added to an in-memory history (latest 20,000) and sent to all connected clients.
-4. At the end of an over, predictions are scored.
-5. AI commentary is requested afterwards, so it never delays the feed. A template line is used if the AI is unavailable.
+- `public/index.html`: web client. `server.js`: API, WebSocket hub, auth, AI calls, storage, timer. `game.js`: cricket logic.
 
-## Reconnecting
-The client connects with `since=<last seq>`. The server fetches anything older than its memory, then sends the missed balls and subscribes the client in one synchronous step, so no ball falls in between.
+## Data model
+| Table | Columns | Notes |
+|---|---|---|
+| users | id, email, hash, name, role | email unique; role is fan or admin |
+| balls | seq, match, game, data | `seq` increases; `data` is the ball and score as JSON |
+| preds | match, game, innings, ovr, uid, bucket, points | unique per match, game, innings, over and user |
+| chat | id, match, uid, name, text, created | |
 
-## Consistency and security
-- Bowling and predictions share one queue, so an over cannot start while a prediction is being saved.
-- A unique database constraint allows one prediction per fan per over.
-- Passwords are hashed with scrypt. Tokens are HMAC-signed. The admin role is checked on the server.
-- Chat: 5 messages per 10 seconds, then a word list and AI moderation (word list only if the AI fails).
+The leaderboard is the sum of `preds.points` per user.
 
-## AI grounding
-For "Ask the match", the AI or a pattern match only picks the type of question. Code computes every number from stored balls. Commentary containing digits that are not in the ball data is rejected. This does not catch every invented detail.
+## Flows
+- **Ball:** built every 2.5 s, saved, sent to all clients. Predictions are scored when the over ends. AI commentary follows and never delays the feed.
+- **Reconnect:** the client sends `since=<seq>`; the server sends every later ball, then subscribes it in the same synchronous step.
+- **Ask:** the AI or a pattern picks the question type; code computes the numbers from stored balls.
+- **Predictions:** share one queue with bowling, so an over cannot start mid-save.
 
-## Limits
-One server instance. At 100,000 fans, sending every message from one process breaks first. The next step would be several WebSocket servers with Redis pub/sub and a single simulator.
+## Trade-offs
+| Choice | Benefit | Cost |
+|---|---|---|
+| One Node process | Simple, ordered delivery | Cannot scale out; no Redis |
+| Recent balls in memory (20,000) | Fast, gap-free replay | Uses memory; only one instance possible |
+| Template commentary first | Feed never waits for AI | Not every ball gets AI text |
+| AI only classifies questions | It cannot make up figures | Few question types; a question can be misread |
+| Word list if moderation AI fails | Chat stays available | Weaker blocking |
+| Free Postgres | No cost | Expires after 30 days |
 
-## AI assistance
-The code and documentation were written with help from an AI assistant (Claude).
+At 100,000 fans, sending each message from one process breaks first. Next step: several WebSocket servers, Redis pub/sub and one simulator.
