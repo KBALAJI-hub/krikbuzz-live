@@ -25,3 +25,5 @@ shared rate limits, batched chat.
 - 3 points means the adjacent bucket.
 - Moderation falls back to the word list if the LLM fails.
 - Not built: Redis scaling, innings summary, push, PWA, voice. Tests cover game logic only, not the HTTP contract.
+
+Live: https://krikbuzz-live-ah7v.onrender.com
